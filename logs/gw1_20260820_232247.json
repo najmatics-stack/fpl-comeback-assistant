@@ -1,0 +1,155 @@
+{
+  "gameweek": 1,
+  "team_id": 7907269,
+  "timestamp": "2026-08-20T23:22:47.848168",
+  "model_version": {
+    "version": "draft-v1",
+    "name": "GW1 2026-27 season-opener draft (ILP: maximize proven 25-26 points, Haaland+Gabriel forced, max 3 unproven, max 3/club)"
+  },
+  "chip_used": null,
+  "squad_before": [],
+  "squad_after": [
+    {
+      "id": 82,
+      "name": "Kelleher"
+    },
+    {
+      "id": 109,
+      "name": "Verbruggen"
+    },
+    {
+      "id": 4,
+      "name": "Gabriel"
+    },
+    {
+      "id": 388,
+      "name": "Gu\u00e9hi"
+    },
+    {
+      "id": 498,
+      "name": "Senesi"
+    },
+    {
+      "id": 61,
+      "name": "Truffert"
+    },
+    {
+      "id": 204,
+      "name": "Mitchell"
+    },
+    {
+      "id": 13,
+      "name": "Rice"
+    },
+    {
+      "id": 481,
+      "name": "Anderson"
+    },
+    {
+      "id": 260,
+      "name": "H.Wilson"
+    },
+    {
+      "id": 338,
+      "name": "Ampadu"
+    },
+    {
+      "id": 19,
+      "name": "Zubimendi"
+    },
+    {
+      "id": 411,
+      "name": "Haaland"
+    },
+    {
+      "id": 165,
+      "name": "Jo\u00e3o Pedro"
+    },
+    {
+      "id": 346,
+      "name": "Calvert-Lewin"
+    }
+  ],
+  "transfers": [],
+  "captain_options": [],
+  "captain_chosen": {
+    "id": 411,
+    "name": "Haaland"
+  },
+  "vice_captain_chosen": {
+    "id": 165,
+    "name": "Jo\u00e3o Pedro"
+  },
+  "lineup": {
+    "starting": [
+      {
+        "id": 82,
+        "name": "Kelleher"
+      },
+      {
+        "id": 4,
+        "name": "Gabriel"
+      },
+      {
+        "id": 388,
+        "name": "Gu\u00e9hi"
+      },
+      {
+        "id": 498,
+        "name": "Senesi"
+      },
+      {
+        "id": 61,
+        "name": "Truffert"
+      },
+      {
+        "id": 13,
+        "name": "Rice"
+      },
+      {
+        "id": 481,
+        "name": "Anderson"
+      },
+      {
+        "id": 260,
+        "name": "H.Wilson"
+      },
+      {
+        "id": 411,
+        "name": "Haaland"
+      },
+      {
+        "id": 165,
+        "name": "Jo\u00e3o Pedro"
+      },
+      {
+        "id": 346,
+        "name": "Calvert-Lewin"
+      }
+    ],
+    "bench": [
+      {
+        "id": 109,
+        "name": "Verbruggen"
+      },
+      {
+        "id": 338,
+        "name": "Ampadu"
+      },
+      {
+        "id": 204,
+        "name": "Mitchell"
+      },
+      {
+        "id": 19,
+        "name": "Zubimendi"
+      }
+    ]
+  },
+  "mirror_target": null,
+  "budget_candidates": [],
+  "execution_status": {
+    "status": "manual_build_pending",
+    "details": "FPL API login (Selenium OAuth) failed twice - auto-login clicked wrong button, manual-login capture also grabbed a stale token. User will build this squad by hand on fantasy.premierleague.com before the GW1 17:30 UTC deadline (2026-08-21). Team name: FC Zbeeb. Budget: \u00a3100.0m exactly (2 GKP/5 DEF/5 MID/3 FWD). Formation 4-3-3. Researched player/transfer/manager risk via web search before finalizing."
+  }
+}

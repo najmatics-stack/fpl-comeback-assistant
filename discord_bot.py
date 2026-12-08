@@ -75,14 +75,11 @@ class FPLBot(discord.Client):
         self._announced = False  # Only announce once per process lifetime
 
     async def on_ready(self):
-        print(f"[fpl-bot] Logged in as {self.user}")
-        if self._announced:
-            print("[fpl-bot] Reconnected (suppressing duplicate online message)")
-            return
-        self._announced = True
+        """Bot connected/reconnected. Never send a message to the channel."""
+        pass
 
     async def on_message(self, message):
-        if message.author == self.user:
+        if message.author == self.user or message.author.bot:
             return
         if message.channel.id != CHANNEL_ID:
             return

@@ -304,11 +304,16 @@ class FPLActions:
         url = f"{self.BASE_URL}/transfers/"
         async with self._session.post(url, json=payload) as resp:
             if resp.status in (200, 202):
-                hits = max(0, (len(transfers_out) - transfers_info.get("limit", 1)) * 4)
-                print(
-                    f"✓ {len(transfers_out)} transfer(s) made"
-                    + (f" (-{hits} pts)" if hits > 0 else " (free)")
-                )
+                if chip:
+                    # Wildcard/Free Hit transfers are always free, regardless of count -
+                    # the normal free-transfer-limit hit math doesn't apply under a chip.
+                    print(f"✓ {len(transfers_out)} transfer(s) made (free - {chip})")
+                else:
+                    hits = max(0, (len(transfers_out) - transfers_info.get("limit", 1)) * 4)
+                    print(
+                        f"✓ {len(transfers_out)} transfer(s) made"
+                        + (f" (-{hits} pts)" if hits > 0 else " (free)")
+                    )
                 return True
             else:
                 text = await resp.text()
@@ -384,8 +389,10 @@ class FPLActions:
             return sorted(player_ids, key=lambda pid: self._element_types.get(pid, 9))
 
         sorted_starting = _sort_by_position(starting)
-        sorted_bench = _sort_by_position(bench)
-        ordered = sorted_starting + sorted_bench
+        # Bench sub-priority is caller-defined, not position-sorted: FPL lets you
+        # freely order the 3 outfield bench slots regardless of position. Only the
+        # bench GK needs to be identifiable, which the caller already places first.
+        ordered = sorted_starting + bench
 
         picks = []
         for i, pid in enumerate(ordered):
@@ -877,21 +884,38 @@ def _selenium_login() -> Optional[Dict[str, str]]:
             print("   [debug] Password entered")
 
             # Click submit
+            # IMPORTANT: the login page has a "Sign In" / "Join myPL" segmented-
+            # control tab switcher whose buttons are ALSO type="submit" - a naive
+            # "first button[type=submit]" match can land on the "Join myPL" tab
+            # instead of the real form submit button below it. Explicitly skip
+            # segmented-control tabs and require the visible text to be "sign in".
             submitted = False
-            for sel in [
-                "button[type='submit']",
-                "input[type='submit']",
-            ]:
-                try:
-                    btn = driver.find_element(By.CSS_SELECTOR, sel)
-                    print(
-                        f"   [debug] Clicking submit: {sel} (text='{btn.text.strip()}')"
-                    )
+            for btn in driver.find_elements(By.CSS_SELECTOR, "button[type='submit']"):
+                cls = (btn.get_attribute("class") or "").lower()
+                text = btn.text.strip().lower()
+                if "segmented-controls__segment" in cls:
+                    continue  # tab switcher, not the real submit
+                if text == "sign in":
+                    print(f"   [debug] Clicking real submit button: text='{btn.text.strip()}' class='{cls}'")
                     btn.click()
                     submitted = True
                     break
-                except Exception:
-                    continue
+
+            if not submitted:
+                for sel in [
+                    "button[type='submit']",
+                    "input[type='submit']",
+                ]:
+                    try:
+                        btn = driver.find_element(By.CSS_SELECTOR, sel)
+                        print(
+                            f"   [debug] Fallback submit: {sel} (text='{btn.text.strip()}')"
+                        )
+                        btn.click()
+                        submitted = True
+                        break
+                    except Exception:
+                        continue
 
             if not submitted:
                 # Try finding a button by text content

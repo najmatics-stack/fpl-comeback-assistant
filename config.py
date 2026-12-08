@@ -3,7 +3,10 @@ FPL Comeback Assistant Configuration
 """
 
 # Your FPL Team ID (find it in your team URL: https://fantasy.premierleague.com/entry/YOUR_ID/event/1)
-TEAM_ID = 7907269  # Najm's team
+TEAM_ID = 7804745  # Najm's team (FC zbeeb) - 2026-27 season entry ID
+# NOTE: old ID 7907269 got recycled to a different manager after last season's
+# entry lapsed. If this ever looks wrong again, re-verify via
+# https://fantasy.premierleague.com/api/entry/<id>/ (check player_first_name).
 
 # Current gameweek (will be auto-detected if None)
 CURRENT_GW = None
@@ -98,15 +101,29 @@ PURE_OWNERSHIP_MODE = True
 
 # Lineup selection weights — used ONLY for starting XI vs bench decisions
 # Different from transfer weights: optimizes for single-GW expected points,
-# not long-term squad value. ep_next is FPL's own prediction and the
-# strongest single-GW signal.
-LINEUP_WEIGHTS = {
+# not long-term squad value.
+LINEUP_SCORER_VERSION = "v2"  # "v1" or "v2"
+
+LINEUP_WEIGHTS_V1 = {
     "ep_next": 0.308,
     "form": 0.038,
     "fixture_ease": 0.308,
     "minutes_security": 0.038,
     "recent_points": 0.308,
 }
+
+LINEUP_WEIGHTS_V2 = {
+    "ep_next": 0.093,
+    "form": 0.090,
+    "fixture_ease": 0.444,
+    "minutes_security": 0.072,
+    "recent_points": 0.053,
+    "opp_defensive_context": 0.026,
+    "dgw_bonus": 0.096,
+    "ownership_risk": 0.127,
+}
+
+LINEUP_WEIGHTS = LINEUP_WEIGHTS_V2 if LINEUP_SCORER_VERSION == "v2" else LINEUP_WEIGHTS_V1
 
 # Differential thresholds
 DIFFERENTIAL_MAX_OWNERSHIP = 10.0  # Players owned by less than 10%
@@ -127,8 +144,12 @@ TEAM_NEWS_URL = "https://www.fantasyfootballscout.co.uk/team-news/"
 # Expected blank and double gameweeks (update as season progresses)
 # These are ONLY used as fallback when API fixtures are incomplete.
 # Once fixtures are confirmed (10 per GW), these are ignored.
-EXPECTED_BGW = [31]  # Blank gameweeks — GW31 confirmed
-EXPECTED_DGW = []  # No confirmed DGWs yet; MCI vs CRY (1 unscheduled) TBD
+EXPECTED_BGW = []  # No blank GW confirmed as of GW9 check (2026-10-30) - GW31 was a stale
+# guess from early-season; live API now shows 10/10 fixtures through at least GW33.
+# Blank/double GWs typically only get locked in a few weeks out once FA Cup replays
+# and rescheduled fixtures are resolved - re-check live fixture counts periodically
+# rather than trusting this list.
+EXPECTED_DGW = []  # No confirmed DGWs
 
 # Display settings
 TOP_TRANSFERS = 5  # Number of transfer suggestions to show

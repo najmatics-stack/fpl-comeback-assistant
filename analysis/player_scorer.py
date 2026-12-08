@@ -355,9 +355,10 @@ class PlayerScorer:
         # Scale: 15+ pts = 10, 10 pts = 6.7, 5 pts = 3.3, 0 = 0
         score = min(10, last_gw_pts / 1.5)
 
-        # Blend with form for stability (70% recent, 30% form)
+        # Blend with form for stability (50% recent, 50% form)
+        # v2: reduced single-GW noise from 70/30 to 50/50
         form_component = min(10, player.form * 1.2)
-        blended = score * 0.7 + form_component * 0.3
+        blended = score * 0.5 + form_component * 0.5
 
         return min(10, blended)
 
@@ -557,15 +558,70 @@ class PlayerScorer:
         self._score_cache[player.id] = result
         return result
 
+    def _calculate_opp_defensive_context(self, player: Player) -> float:
+        """Score opponent attacking weakness for GKP/DEF lineup decisions (0-10).
+
+        Weak attacking opponents mean higher clean sheet probability.
+        Returns neutral 5.0 for MID/FWD since fixture_ease already covers them.
+        """
+        if player.position not in ("GKP", "DEF"):
+            return 5.0
+
+        fixtures = self.fpl.get_fixtures_for_team(player.team_id, 1)
+        if not fixtures:
+            return 5.0
+
+        scores = []
+        for f in fixtures:
+            is_home = f.home_team_id == player.team_id
+            opp_id = f.away_team_id if is_home else f.home_team_id
+            opp = self.fpl.get_team(opp_id)
+            if not opp:
+                scores.append(5.0)
+                continue
+            opp_attack = opp.strength_attack_away if is_home else opp.strength_attack_home
+            weakness = (1400 - opp_attack) / 40
+            cs_component = player.clean_sheets_per_90 * 10
+            score = weakness * 0.7 + cs_component * 0.3
+            scores.append(max(0, min(10, score)))
+
+        return sum(scores) / len(scores)
+
+    def _calculate_dgw_score(self, player: Player) -> float:
+        """Score DGW advantage for lineup (0-10).
+
+        DGW players get ~2x points opportunity — massive lineup edge.
+        """
+        fixtures = self.fpl.get_fixtures_for_team(player.team_id, 1)
+        n_fixtures = len(fixtures) if fixtures else 1
+        if n_fixtures >= 2:
+            return 10.0
+        if n_fixtures == 0:
+            return 0.0
+        return 5.0
+
+    def _calculate_ownership_risk(self, player: Player) -> float:
+        """Score ownership risk for lineup decisions (0-10).
+
+        Benching a highly-owned player who scores is rank-destroying.
+        Non-linear: 30%+ ownership is very dangerous to bench.
+        """
+        ownership = player.selected_by_percent
+        if ownership >= 30:
+            return min(10, 6.0 + (ownership - 30) / 7.5)
+        elif ownership >= 15:
+            return 3.0 + (ownership - 15) / 5.0
+        else:
+            return ownership / 5.0
+
     def score_for_lineup(self, player: Player) -> float:
         """Score a player for lineup selection (start vs bench).
 
-        Uses GW-specific signals (ep_next, form, fixture, minutes) instead of
-        the transfer-oriented overall_score which is ownership-weighted.
+        v1: ep_next + fixture + recent_points (DOE-tuned)
+        v2: adds opp_defensive_context, dgw_bonus, ownership_risk
         """
         sp = self.score_player(player)
 
-        # Unavailable players should never start
         if sp.availability in ("injured", "suspended"):
             return 0.0
 
@@ -575,6 +631,9 @@ class PlayerScorer:
             "fixture_ease": sp.fixture_score,
             "minutes_security": sp.minutes_score,
             "recent_points": sp.recent_points_score,
+            "opp_defensive_context": self._calculate_opp_defensive_context(player),
+            "dgw_bonus": self._calculate_dgw_score(player),
+            "ownership_risk": self._calculate_ownership_risk(player),
         }
 
         lineup_weights = getattr(config, "LINEUP_WEIGHTS", {
@@ -584,7 +643,6 @@ class PlayerScorer:
 
         score = sum(factors.get(k, 0) * w for k, w in lineup_weights.items())
 
-        # Apply availability multiplier for doubtful players
         if sp.availability == "doubt":
             score *= sp.availability_multiplier
 
