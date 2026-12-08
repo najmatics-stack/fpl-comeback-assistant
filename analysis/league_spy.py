@@ -10,6 +10,8 @@ from typing import Dict, List, Optional, Tuple
 
 import aiohttp
 
+import config
+
 from data.cache import Cache
 from data.fpl_api import FPLDataFetcher, Player
 
@@ -73,6 +75,16 @@ class LeagueIntel:
     trending_hidden: List[GlobalVsLeague] = field(
         default_factory=list
     )  # High transfer momentum, low ownership
+
+    # Protect-vs-gain balance (see _compute_balance)
+    your_points: int = 0
+    targets: List[Rival] = field(default_factory=list)  # just above you, within reach
+    threats: List[Rival] = field(default_factory=list)  # just below you, within reach
+    balance: float = 0.5  # 0 = pure protect, 1 = pure chase
+    # player_id -> share (0-1) of nearby rivals (targets + threats) who own him
+    cover_ownership: Dict[int, float] = field(default_factory=dict)
+    # player_id -> share (0-1) of targets (rivals above you) who own him
+    target_ownership: Dict[int, float] = field(default_factory=dict)
 
 
 class LeagueSpy:
@@ -222,6 +234,20 @@ class LeagueSpy:
                     picks_data = await self._fetch_picks(
                         session, rival.team_id, current_gw
                     )
+                    # A Free Hit squad only lasts one week, then reverts. Reading it
+                    # as the rival's real team distorts league ownership (e.g. Big Blue
+                    # FC's GW14 Free Hit showed 12 "new" players they don't really own).
+                    # Use the squad from the week before instead.
+                    if (
+                        picks_data
+                        and picks_data.get("active_chip") == "freehit"
+                        and current_gw > 1
+                    ):
+                        prev = await self._fetch_picks(
+                            session, rival.team_id, current_gw - 1
+                        )
+                        if prev and "picks" in prev:
+                            picks_data = prev
                     if picks_data and "picks" in picks_data:
                         rival.squad_ids = [p["element"] for p in picks_data["picks"]]
                         for p in picks_data["picks"]:
@@ -293,7 +319,17 @@ class LeagueSpy:
             league_ownership, all_players
         )
 
+        targets, threats, balance, cover_own, target_own = self._compute_balance(
+            rivals, your_points
+        )
+
         return LeagueIntel(
+            your_points=your_points,
+            targets=targets,
+            threats=threats,
+            balance=balance,
+            cover_ownership=cover_own,
+            target_ownership=target_own,
             league_name=league_name,
             your_rank=your_rank,
             total_managers=num_rivals + 1,
@@ -309,6 +345,58 @@ class LeagueSpy:
             league_overweight=league_over,
             trending_hidden=trending,
         )
+
+    @staticmethod
+    def _compute_balance(rivals: List[Rival], your_points: int):
+        """Decide how much to chase the managers above vs protect against those below.
+
+        Only rivals within config.LEAGUE_NEARBY_WINDOW points matter this week;
+        someone 100 points away isn't who you're racing.
+
+        Returns (targets, threats, balance, cover_ownership, target_ownership):
+          targets           rivals above you within the window (who you want to pass)
+          threats           rivals below you within the window (who could pass you)
+          balance           0 = all-out protect, 1 = all-out chase. "auto" sets it
+                            from the gaps either side: if the manager above is closer
+                            than the one below, lean towards chasing, and vice versa.
+          cover_ownership   player_id -> share of targets+threats who own him.
+                            Owning high-cover players means a haul doesn't cost you ground.
+          target_ownership  player_id -> share of targets who own him.
+                            A player the targets DON'T own is where you gain on them.
+        """
+        window = getattr(config, "LEAGUE_NEARBY_WINDOW", 40)
+        targets = [
+            r for r in rivals if 0 < r.total_points - your_points <= window
+        ]
+        threats = [
+            r for r in rivals if 0 <= your_points - r.total_points <= window
+        ]
+
+        setting = getattr(config, "LEAGUE_BALANCE", "auto")
+        if setting != "auto":
+            balance = float(setting)
+        else:
+            above = [r.total_points - your_points for r in rivals if r.total_points > your_points]
+            below = [your_points - r.total_points for r in rivals if r.total_points <= your_points]
+            gap_up = min(above) if above else None
+            gap_down = min(below) if below else None
+            if gap_up is None:  # you're top: protect the lead
+                balance = 0.3
+            elif gap_down is None:  # you're bottom: nothing to protect
+                balance = 0.75
+            else:
+                # +10 stops tiny gaps (e.g. 1 vs 2 pts) swinging the dial wildly
+                balance = 0.5 + 0.5 * (gap_down - gap_up) / (gap_down + gap_up + 10)
+        balance = max(0.25, min(0.75, balance))  # never fully abandon either side
+
+        def share(group: List[Rival]) -> Dict[int, float]:
+            counts: Counter = Counter()
+            for r in group:
+                counts.update(set(r.squad_ids))
+            n = len(group)
+            return {pid: c / n for pid, c in counts.items()} if n else {}
+
+        return targets, threats, balance, share(targets + threats), share(targets)
 
     def _analyze_global_vs_league(
         self,

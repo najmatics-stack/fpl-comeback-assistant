@@ -373,7 +373,9 @@ async def get_available_chips_from_api(
     Returns (available_chips, used_chips_raw) so callers can display what was used.
     """
     used_raw = await fpl.fetch_chip_history(team_id)
-    current_gw = fpl.get_current_gameweek()
+    # The gameweek we're about to play decides which half's chips apply
+    # (after GW19 finishes, "current" is still 19 but the GW20 chips are live)
+    current_gw = fpl.get_planning_gameweek()
 
     # Determine which half we're in
     in_second_half = current_gw >= CHIP_RENEWAL_GW
@@ -2656,6 +2658,8 @@ async def main_async(args):
     squad_ids = None
     squad_picks = None
     team_info = None
+    free_transfers = 1  # replaced with the real number when a team ID is given
+    bank = 0.0
     if args.team_id:
         print(c_debug(f"🔄 Fetching team {args.team_id}..."))
         squad_picks, team_info = await asyncio.gather(
@@ -2671,6 +2675,13 @@ async def main_async(args):
                 name = f"{team_info.get('player_first_name', '')} {team_info.get('player_last_name', '')}".strip()
                 team_name = team_info.get("name", "Unknown")
                 print(c_success(f"✓ Manager: {name} | Team: {team_name}"))
+                bank = team_info.get("last_deadline_bank", 0) / 10
+            free_transfers = await fpl.fetch_free_transfers(args.team_id)
+            if free_transfers is None:
+                free_transfers = 1  # safe fallback if history can't be read
+                print(c_warn("⚠️  Couldn't read transfer history; assuming 1 free transfer"))
+            else:
+                print(c_success(f"✓ Free transfers: {free_transfers} | Bank: £{bank:.1f}m"))
         else:
             print("⚠️  Could not fetch team - using general recommendations")
 
@@ -3158,7 +3169,9 @@ async def main_async(args):
 
     else:
         # Full recommendations
-        rec = recommender.get_full_recommendations(squad_ids, available_chips)
+        rec = recommender.get_full_recommendations(
+            squad_ids, available_chips, free_transfers=free_transfers, bank=bank
+        )
         print(recommender.format_full_recommendations(rec))
 
     # Clean up shared aiohttp session

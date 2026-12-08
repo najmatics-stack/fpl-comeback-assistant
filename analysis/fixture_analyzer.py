@@ -64,7 +64,7 @@ class FixtureAnalyzer:
         # Check for DGW/BGW
         dgw = self.get_double_gameweeks()
         bgw = self.get_blank_gameweeks()
-        current_gw = self.fpl.get_current_gameweek()
+        current_gw = self.fpl.get_planning_gameweek()  # first GW not yet played
 
         has_double = any(
             team_id in dgw.get(gw, [])
@@ -224,7 +224,7 @@ class FixtureAnalyzer:
         if not fixtures:
             return 5.0
 
-        current_gw = self.fpl.get_current_gameweek()
+        current_gw = self.fpl.get_planning_gameweek()  # first GW not yet played
         decay_weights = config.FIXTURE_DECAY_WEIGHTS
         bgw = self.get_blank_gameweeks()
 

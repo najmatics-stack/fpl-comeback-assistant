@@ -181,6 +181,18 @@ AUTO_MIN_SCORE_GAIN_HIT = 1.5  # Min score gain for hit transfers
 AUTO_MAX_TRANSFERS = 2  # Max total transfers per week
 AUTO_RISK_LEVEL = "balanced"  # conservative, balanced, aggressive
 
+# Protect-vs-gain balance for the mini-league.
+# "auto" sets it each week from the points gaps to the managers just above and below you.
+# Or set a number: 0.25 = mostly protect your position, 0.75 = mostly chase the places above.
+LEAGUE_BALANCE = "auto"
+LEAGUE_NEARBY_WINDOW = 40  # rivals within this many points count as targets/threats
+# How much better (in expected points) a "sword" (differential) captain must look before it
+# takes the armband from the "shield" (the pick nearby rivals own). Scaled by balance:
+# margin = CAPTAIN_SWORD_MARGIN * (1 - balance)  ->  ~15% at a 50/50 balance.
+CAPTAIN_SWORD_MARGIN = 0.30
+# Bigger free-transfer counts can be overridden if FPL hands out a one-off top-up
+FREE_TRANSFERS_OVERRIDE = None
+
 # Differential captaincy mode: auto adjusts based on league gap
 # "auto" = aggressive if >100 pts behind, balanced if 50-100, safe if <50 or leading
 # "aggressive" = always chase, "safe" = always protect, "off" = no league adjustments

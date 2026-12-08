@@ -12,6 +12,31 @@ import pandas as pd
 import config
 from .cache import Cache
 
+MAX_FREE_TRANSFERS = 5  # FPL cap on banked free transfers (since 2024-25)
+
+
+def compute_free_transfers(history: Dict[str, Any]) -> int:
+    """Rebuild a manager's free-transfer count from /entry/<id>/history/ data.
+
+    Walks through every gameweek the manager has played, applying FPL's rules:
+      - After your first gameweek you get 1 free transfer.
+      - Each later gameweek: free transfers left over carry forward, +1 more, capped at 5.
+      - Using more transfers than you had free means hits; you drop to 0 before the +1.
+      - Wildcard / Free Hit weeks don't use up free transfers (they're kept, and still +1).
+    Not modelled: one-off top-ups FPL sometimes announces (e.g. tournament breaks).
+    If that happens, set config.FREE_TRANSFERS_OVERRIDE for that week.
+    """
+    chip_weeks = {
+        c["event"]
+        for c in history.get("chips", [])
+        if c.get("name") in ("wildcard", "freehit")
+    }
+    free = 0
+    for gw in sorted(history.get("current", []), key=lambda h: h["event"]):
+        used = 0 if gw["event"] in chip_weeks else gw.get("event_transfers", 0)
+        free = min(MAX_FREE_TRANSFERS, max(free - used, 0) + 1)
+    return free
+
 
 @dataclass
 class Player:
@@ -212,6 +237,24 @@ class FPLDataFetcher:
             chips = data.get("chips", [])
             self.cache.set(cache_key, chips)
             return chips
+
+    async def fetch_free_transfers(self, team_id: int) -> Optional[int]:
+        """Work out how many free transfers the manager has for the next deadline.
+
+        FPL doesn't publish this without logging in, but it can be rebuilt from
+        the public history endpoint. See compute_free_transfers() for the rules.
+        Returns None if the history can't be fetched.
+        """
+        override = getattr(config, "FREE_TRANSFERS_OVERRIDE", None)
+        if override is not None:
+            return int(override)
+        session = await self._get_session()
+        url = f"{self.BASE_URL}/entry/{team_id}/history/"
+        async with session.get(url) as resp:
+            if resp.status != 200:
+                return None
+            data = await resp.json()
+        return compute_free_transfers(data)
 
     async def fetch_current_squad(self, team_id: int) -> Optional[List[dict]]:
         """Fetch the ACTUAL current squad, accounting for pending transfers.
@@ -447,6 +490,43 @@ class FPLDataFetcher:
         # If no explicit next, current + 1
         return self.get_current_gameweek() + 1
 
+    def get_planning_gameweek(self) -> int:
+        """The first gameweek whose deadline hasn't passed yet: the one we're picking for.
+
+        Use this for anything forward-looking (fixtures, blanks, doubles, chips).
+        Use get_current_gameweek() only for "games played so far" maths
+        (e.g. minutes per game), because FPL keeps the last *played* gameweek
+        marked as current until the next deadline, even once it's finished.
+        Bug this fixes: after GW14 finished, fixture lists still started at GW14,
+        so already-played games were treated as upcoming ones.
+        """
+        if not self._bootstrap_data:
+            return 1
+        for event in self._bootstrap_data["events"]:
+            if event["is_next"]:
+                return event["id"]
+        # End of season (no next event): fall back to the current one
+        return self.get_current_gameweek()
+
+    def get_chip_window_end(self, chip_name: str, gameweek: int) -> int:
+        """Last gameweek the given chip can be played in, for the chip set covering `gameweek`.
+
+        Since 2025-26 every chip comes twice: one copy for GW1-19 and one for GW20-38.
+        The first copy expires after GW19, so "save it for the end of the season"
+        is wrong advice before GW20. chip_name uses FPL's API names:
+        wildcard, freehit, bboost, 3xc. Falls back to GW38 if the data is missing.
+        """
+        if not self._bootstrap_data:
+            return 38
+        for chip in self._bootstrap_data.get("chips", []):
+            if chip.get("name") != chip_name:
+                continue
+            start = chip.get("start_event", 1)
+            stop = chip.get("stop_event", 38)
+            if start <= gameweek <= stop:
+                return stop
+        return 38
+
     def has_fixture_in_gw(self, team_id: int, gameweek: int) -> bool:
         """Check if a team has a fixture in a specific gameweek."""
         if not self._fixtures_data:
@@ -478,18 +558,21 @@ class FPLDataFetcher:
         return list(self._teams.values())
 
     def get_fixtures_for_team(self, team_id: int, gameweeks: int = 5) -> List[Fixture]:
-        """Get upcoming fixtures for a team"""
+        """Get upcoming fixtures for a team, starting from the gameweek being planned.
+
+        gameweeks=1 returns only that gameweek's fixture(s): two in a double, none in a blank.
+        """
         if not self._fixtures_data:
             return []
 
-        current_gw = self.get_current_gameweek()
+        start_gw = self.get_planning_gameweek()
         fixtures = []
 
         for f in self._fixtures_data:
             gw = f.get("event")
             if gw is None:
                 continue
-            if gw < current_gw or gw >= current_gw + gameweeks:
+            if gw < start_gw or gw >= start_gw + gameweeks:
                 continue
             if f["team_h"] == team_id or f["team_a"] == team_id:
                 fixture = Fixture(
@@ -554,13 +637,13 @@ class FPLDataFetcher:
         if not self._fixtures_data:
             return {}
 
-        current_gw = self.get_current_gameweek()
+        start_gw = self.get_planning_gameweek()
         all_team_ids = set(self._teams.keys())
 
         gw_teams: Dict[int, set] = {}
         for f in self._fixtures_data:
             gw = f.get("event")
-            if gw is None or gw < current_gw:
+            if gw is None or gw < start_gw:
                 continue
 
             if gw not in gw_teams:

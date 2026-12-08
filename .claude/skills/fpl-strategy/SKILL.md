@@ -73,6 +73,15 @@ When comparing transfer targets on their game-by-game scores (GW1, GW2, GW3...),
 
 
 
+## Protect-vs-gain balance (built into main.py since GW15)
+Being in the top 4 means two jobs at once: hold off the managers just below, and gain on the ones just above. The tool now does both explicitly instead of always chasing differentials:
+- **Targets** = rivals above us within `LEAGUE_NEARBY_WINDOW` (40) pts; **threats** = rivals below within 40. People outside that window aren't who we're racing this week.
+- **Balance dial** (`LEAGUE_BALANCE = "auto"`): set each week from the gap to the next manager up vs the next one down (closer above → lean chase, closer below → lean protect), clamped to 25-75% so neither side is ever abandoned. GW15: 7 behind 3rd, 8 ahead of 5th → 52% chase. Override with a number in `config.py` if needed.
+- **Transfers** are tagged **GAIN** (none of the targets own him: every point closes the gap) or **COVER** (≥50% of targets+threats own him: a haul can't cost us ground). One capped nudge (~0.85-1.35x) replaces the old stack of five differential multipliers (up to ~2.3x). The output prints the GAIN/COVER split of the free moves plus an **Exposure** list (players nearby rivals own that we won't).
+- **Captain** keeps the shield-first rule from the captaincy section below: a **SHIELD** (≥50% of nearby rivals own) is the default; a **SWORD** (0 targets own) only takes the armband if its expected points beat the shield's by `CAPTAIN_SWORD_MARGIN x (1 - balance)` (~14% at 52%).
+
+**GW15 bug fixes, so older output isn't trusted blindly:** (1) fixture lists started at the last *finished* GW (FPL keeps it marked "current" until the next deadline), so captain picks used already-played games and showed two opponents that looked like a DGW. Forward-looking code now uses `get_planning_gameweek()`. (2) Free transfers were always assumed to be 1 and bank £0, so extra moves were mislabelled as -4 hits; now rebuilt from public history (`compute_free_transfers`). (3) Rivals who played Free Hit had their one-week squad counted as their real team; now uses their previous week. (4) Chip advice measured time to GW38 instead of the chip's own expiry (first-half chips expire after GW19), so it said "save for DGW" with no DGW before expiry.
+
 ## Captaincy rule (backtest-proven — don't abandon it after one bad week)
 `ownership × form` dominates captain selection. Pure ownership had the strongest single-factor correlation (0.283) across a full-season backtest. The rule: highest global + league ownership premium with a decent fixture wins the armband, full stop — don't overthink it, don't chase a differential for the armband. Differentials belong in transfer decisions, never the captaincy, unless/until several weeks of data suggest the *rule itself* is broken (not just one bad outcome).
 

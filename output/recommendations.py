@@ -2,7 +2,7 @@
 Recommendation engine - generates transfer, captain, and strategic advice
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Set, Tuple
 
 
@@ -26,6 +26,8 @@ class TransferRecommendation:
     score_gain: float
     price_diff: float
     reason: str
+    role: str = ""  # "GAIN" (managers above don't own), "COVER" (nearby rivals own), or ""
+    is_hit: bool = False  # beyond your free transfers: costs -4
 
 
 @dataclass
@@ -37,6 +39,7 @@ class CaptainPick:
     reason: str
     fixture_info: str
     mode: str = ""  # Differential captaincy mode used: aggressive/balanced/safe/off
+    role: str = ""  # "SHIELD" (nearby rivals own him), "SWORD" (differential), or ""
 
 
 @dataclass
@@ -50,6 +53,9 @@ class FullRecommendation:
     differentials: Dict[str, List[Differential]]
     chip_strategy: ChipStrategy
     fixture_summary: str
+    free_transfers: int = 1
+    bank: float = 0.0
+    squad_ids: List[int] = field(default_factory=list)
 
 
 @dataclass
@@ -233,18 +239,14 @@ class RecommendationEngine:
         recommended_out_ids: Set[int] = set()
 
         # Pre-compute league intel lookups once (not per-iteration)
-        safe_diff_ids: Set[int] = set()
         safe_diff_map: Dict[int, object] = {}
         trending_ids: Set[int] = set()
         trending_map: Dict[int, object] = {}
-        overweight_ids: Set[int] = set()
         overweight_map: Dict[int, object] = {}
         if self.league_intel:
-            safe_diff_ids = {e.player_id for e in self.league_intel.safe_differentials}
             safe_diff_map = {e.player_id: e for e in self.league_intel.safe_differentials}
             trending_ids = {e.player_id for e in self.league_intel.trending_hidden}
             trending_map = {e.player_id: e for e in self.league_intel.trending_hidden}
-            overweight_ids = {e.player_id for e in self.league_intel.league_overweight}
             overweight_map = {e.player_id: e for e in self.league_intel.league_overweight}
 
         # Score current squad
@@ -321,30 +323,13 @@ class RecommendationEngine:
 
                 score_gain = top.overall_score - weak.overall_score
 
-                # League spy adjustments (using pre-computed lookups)
+                # League adjustment: one capped protect-vs-gain nudge.
+                # (Replaces five stacked differential boosts that could multiply to
+                # ~2.3x and made the tool chase differentials almost every time.)
                 if self.league_intel:
-                    in_ownership = self.league_intel.league_ownership.get(
-                        top.player.id, 0
+                    score_gain *= self._league_balance_multiplier(
+                        top.player.id, weak.player.id, trending_ids
                     )
-                    if in_ownership < 20 and top.player.form >= 4.0:
-                        score_gain *= 1.15  # League differential bonus
-                    out_ownership = self.league_intel.league_ownership.get(
-                        weak.player.id, 0
-                    )
-                    if out_ownership >= 70:
-                        score_gain *= 0.85  # Penalty for selling must-haves
-
-                    # Global vs league: heavily boost safe differentials
-                    if top.player.id in safe_diff_ids:
-                        score_gain *= 1.50  # World-proven league differential
-
-                    # Trending hidden gems get a strong boost too
-                    if top.player.id in trending_ids:
-                        score_gain *= 1.35  # World is moving here, league hasn't caught on
-
-                    # Selling a league-overweight player your rivals cling to = exploitable
-                    if weak.player.id in overweight_ids:
-                        score_gain *= 1.25  # Rivals over-index, selling exploits the gap
 
                 # For hits (-4), require higher threshold
                 transfer_number = len(recommendations) + 1
@@ -364,21 +349,16 @@ class RecommendationEngine:
                     reasons.append("higher xGI")
                 if weak.availability in ("injured", "suspended"):
                     reasons.append(f"{weak.player.web_name} {weak.availability}")
-                if is_hit:
-                    reasons.append(f"-4 hit (worth +{score_gain:.1f} gain)")
+                role = ""
                 if self.league_intel:
-                    in_ownership = self.league_intel.league_ownership.get(
-                        top.player.id, 0
-                    )
-                    out_ownership = self.league_intel.league_ownership.get(
-                        weak.player.id, 0
-                    )
-                    if in_ownership < 20 and top.player.form >= 4.0:
+                    role, role_reason = self._league_role(top.player.id)
+                    if role_reason:
+                        reasons.append(role_reason)
+                    out_cover = self.league_intel.cover_ownership.get(weak.player.id, 0)
+                    if out_cover >= 0.5:
                         reasons.append(
-                            f"league differential ({in_ownership:.0f}% rivals)"
+                            f"note: {out_cover:.0%} of nearby rivals own {weak.player.web_name}"
                         )
-                    if out_ownership >= 70:
-                        reasons.append(f"rival template ({out_ownership:.0f}% own)")
 
                     # Global vs league reasons (using pre-computed maps)
                     if top.player.id in safe_diff_map:
@@ -410,6 +390,7 @@ class RecommendationEngine:
                         score_gain=score_gain,
                         price_diff=price_diff,
                         reason=reason,
+                        role=role,
                     )
                 )
                 recommended_in_ids.add(top.player.id)
@@ -418,7 +399,61 @@ class RecommendationEngine:
                 break
 
         recommendations.sort(key=lambda x: x.score_gain, reverse=True)
-        return recommendations[:limit]
+
+        # Label hits AFTER sorting: the best moves use the free transfers, anything
+        # beyond them costs -4 and must clear the higher bar (min_gain_hit).
+        # (Before, hits were assigned in discovery order, so a "-4 hit" could
+        # sit at the top of the list above weaker free moves.)
+        final: List[TransferRecommendation] = []
+        for rec in recommendations:
+            if len(final) >= free_transfers:
+                if rec.score_gain <= min_gain_hit:
+                    continue
+                rec.is_hit = True
+                rec.reason += f", -4 hit (worth +{rec.score_gain:.1f})"
+            final.append(rec)
+        return final[:limit]
+
+    def _league_role(self, player_id: int) -> Tuple[str, str]:
+        """Label an incoming player as GAIN or COVER for the mini-league race.
+
+        GAIN : none of the managers just above you own him, so every point
+               he scores closes the gap on them.
+        COVER: at least half of the rivals near you (above and below) own him,
+               so a haul from him can't cost you ground.
+        """
+        li = self.league_intel
+        if not li:
+            return "", ""
+        cover = li.cover_ownership.get(player_id, 0)
+        target = li.target_ownership.get(player_id, 0)
+        n_near = len(li.targets) + len(li.threats)
+        n_targets = len(li.targets)
+        if cover >= 0.5:
+            return "COVER", f"COVER: {round(cover * n_near)}/{n_near} nearby rivals own"
+        if n_targets and target == 0:
+            return "GAIN", f"GAIN: 0/{n_targets} managers above you own"
+        return "", ""
+
+    def _league_balance_multiplier(
+        self, in_id: int, out_id: int, trending_ids: Set[int]
+    ) -> float:
+        """One capped nudge (roughly 0.85x-1.35x) that trades off chasing vs protecting.
+
+        balance (0-1) comes from league spy: 0.5 means equal weight on both.
+          gain part : bringing in someone the managers above you don't own
+          cover part: bringing in someone nearby rivals own, so you can't fall behind
+          sell cost : selling someone nearby rivals own exposes you if he hauls
+        """
+        li = self.league_intel
+        b = li.balance
+        gain_in = 1 - li.target_ownership.get(in_id, 0) if li.targets else 0
+        cover_in = li.cover_ownership.get(in_id, 0)
+        cover_out = li.cover_ownership.get(out_id, 0)
+        mult = 1 + 0.30 * (b * gain_in + (1 - b) * cover_in) - 0.30 * (1 - b) * cover_out
+        if in_id in trending_ids:
+            mult += 0.05  # the wider game is moving to him: small tiebreak, not a driver
+        return mult
 
     def get_general_transfer_suggestions(
         self, limit: int = 5
@@ -488,8 +523,14 @@ class RecommendationEngine:
         if mode_setting in ("aggressive", "balanced", "safe"):
             return mode_setting
 
-        # Auto mode: adapt based on points gap to leader
+        # Auto mode with league data: the protect-vs-gain balance rule
+        # (see _apply_captain_balance). The old gap-to-leader modes below are
+        # still available by setting CAPTAIN_DIFFERENTIAL_MODE explicitly.
         if mode_setting == "auto" and self.league_intel:
+            return "balance"
+
+        # Legacy auto behaviour: adapt based on points gap to leader
+        if mode_setting == "legacy_auto" and self.league_intel:
             gap = self.league_intel.points_to_leader
             if gap > 100:
                 return "aggressive"
@@ -526,7 +567,13 @@ class RecommendationEngine:
         if self.league_intel and captain_mode != "off":
             gap = self.league_intel.points_to_leader
             mode_setting = getattr(config, "CAPTAIN_DIFFERENTIAL_MODE", "auto")
-            if mode_setting == "auto":
+            if captain_mode == "balance":
+                li = self.league_intel
+                print(
+                    f"   Captain mode: BALANCE ({li.balance:.0%} chase / "
+                    f"{1 - li.balance:.0%} protect)"
+                )
+            elif mode_setting == "auto":
                 print(
                     f"   Captain mode: {captain_mode.upper()} "
                     f"(auto — {gap} pts behind leader)"
@@ -556,6 +603,16 @@ class RecommendationEngine:
                 continue
 
             fixture_run = self.fixtures.get_fixture_run(player.team_id)
+            # The armband only lasts one gameweek, so judge it on that gameweek's
+            # fixture(s) alone. Previously this averaged the next 5 GWs and always
+            # displayed two opponents ("IPS(H) + LIV(A)"), which looked like a
+            # double gameweek even when it wasn't.
+            planning_gw = self.fpl.get_planning_gameweek()
+            gw_fixtures = [fx for fx in fixture_run.fixtures if fx[0] == planning_gw]
+            if not gw_fixtures:
+                continue  # blank gameweek: can't score as captain
+            gw_avg_difficulty = sum(fx[2] for fx in gw_fixtures) / len(gw_fixtures)
+            is_double = len(gw_fixtures) >= 2
 
             # BACKTEST PROVEN: xGI beats ep_next for captaincy (7.3 vs 7.1 pts/week)
             if use_xgi:
@@ -571,7 +628,7 @@ class RecommendationEngine:
                 base_exp = player.form * 1.5  # Fallback
 
             # Fixture quality multiplier
-            fixture_mult = (5 - fixture_run.avg_difficulty) / 4 + 0.5  # 0.5-1.25x
+            fixture_mult = (5 - gw_avg_difficulty) / 4 + 0.5  # 0.5-1.25x
 
             # Position bonus
             pos_mult = {"GKP": 0.7, "DEF": 0.9, "MID": 1.0, "FWD": 1.1}.get(
@@ -587,20 +644,11 @@ class RecommendationEngine:
                 ceiling_bonus = 1.0
 
             # Quality-weighted DGW: scale by fixture quality instead of flat 1.8x
-            if fixture_run.has_double:
-                dgw_fixtures = [
-                    diff
-                    for gw, _, diff, _ in fixture_run.fixtures
-                    if sum(1 for g, _, _, _ in fixture_run.fixtures if g == gw) > 1
-                    or fixture_run.has_double
-                ]
-                if dgw_fixtures:
-                    avg_dgw_diff = sum(dgw_fixtures) / len(dgw_fixtures)
-                    # Easy double (avg diff ~2) → 1.9x, hard double (avg diff ~4) → 1.5x
-                    dgw_mult = 2.1 - avg_dgw_diff * 0.15
-                    dgw_mult = max(1.5, min(1.9, dgw_mult))
-                else:
-                    dgw_mult = 1.8
+            # Only when THIS gameweek is a double (a double 3 weeks away doesn't help now)
+            if is_double:
+                # Easy double (avg diff ~2) → 1.9x, hard double (avg diff ~4) → 1.5x
+                dgw_mult = 2.1 - gw_avg_difficulty * 0.15
+                dgw_mult = max(1.5, min(1.9, dgw_mult))
                 base_exp *= dgw_mult
 
             expected_pts = base_exp * fixture_mult * pos_mult * ceiling_bonus
@@ -610,7 +658,11 @@ class RecommendationEngine:
                 expected_pts *= sp.availability_multiplier
 
             # League spy adjustments using mode-dependent multipliers
-            if self.league_intel and captain_mode != "off" and mode_multipliers:
+            if (
+                self.league_intel
+                and captain_mode not in ("off", "balance")
+                and mode_multipliers
+            ):
                 if player.id in self.league_intel.captain_fades:
                     expected_pts *= mode_multipliers.get("fade", 0.85)
                 elif player.id in self.league_intel.captain_targets:
@@ -641,9 +693,8 @@ class RecommendationEngine:
                     expected_pts *= ceiling_mult
 
             # Generate fixture info
-            fixtures_str = " + ".join(
-                f"{opp}" for _, opp, diff, _ in fixture_run.fixtures[:2]
-            )
+            # Show only this gameweek's opponent(s), with FPL difficulty (1 easy - 5 hard)
+            fixtures_str = " + ".join(f"{opp} [{diff}]" for _, opp, diff, _ in gw_fixtures)
 
             # Generate reason with richer detail
             reasons = []
@@ -657,12 +708,14 @@ class RecommendationEngine:
             if current_gw > 0 and player.dreamteam_count >= 3:
                 reasons.append(f"explosive ({player.dreamteam_count} dreamteams)")
 
-            if fixture_run.avg_difficulty <= 2.5:
+            if gw_avg_difficulty <= 2.5:
                 reasons.append("easy fixture")
-            if fixture_run.has_double:
+            elif gw_avg_difficulty >= 4:
+                reasons.append("tough fixture")
+            if is_double:
                 reasons.append("DOUBLE GW")
 
-            if self.league_intel and captain_mode != "off":
+            if self.league_intel and captain_mode not in ("off", "balance"):
                 cap_count = self.league_intel.league_captains.get(player.id, 0)
                 if player.id in self.league_intel.captain_fades:
                     reasons.append(f"fade: {cap_count}/{num_rivals} rivals captaining")
@@ -681,6 +734,8 @@ class RecommendationEngine:
                     xfers = e.transfers_in_event
                     xfers_str = f"{xfers / 1000:.0f}k" if xfers >= 1000 else str(xfers)
                     reasons.append(f"TRENDING: +{xfers_str} transfers, league asleep")
+            elif captain_mode == "balance":
+                pass  # SHIELD/SWORD labels added in _apply_captain_balance
             elif player.selected_by_percent > 30:
                 reasons.append("safe pick")
             elif player.selected_by_percent < 10:
@@ -696,23 +751,73 @@ class RecommendationEngine:
                 )
             )
 
+        if captain_mode == "balance":
+            return self._apply_captain_balance(captain_picks)[:limit]
         captain_picks.sort(key=lambda x: x.expected_points, reverse=True)
         return captain_picks[:limit]
+
+    def _apply_captain_balance(self, picks: List[CaptainPick]) -> List[CaptainPick]:
+        """Rank captains with the shield-first rule from the strategy playbook.
+
+        SHIELD: half or more of the nearby rivals own him. If he hauls, they get
+                points too, so captaining him stops you losing ground.
+        SWORD : none of the managers above you own him. A haul is pure gain on
+                them, but a blank while their players score costs you.
+        A sword only outranks a shield if its expected points beat the shield's
+        by margin = CAPTAIN_SWORD_MARGIN x (1 - balance), about 15% at 50/50.
+        expected_points itself is left untouched so the numbers stay honest.
+        """
+        li = self.league_intel
+        n_near = len(li.targets) + len(li.threats)
+        margin = getattr(config, "CAPTAIN_SWORD_MARGIN", 0.30) * (1 - li.balance)
+        for cp in picks:
+            pid = cp.player.player.id
+            cover = li.cover_ownership.get(pid, 0)
+            target = li.target_ownership.get(pid, 0)
+            caps = li.league_captains.get(pid, 0)
+            if cover >= 0.5:
+                cp.role = "SHIELD"
+                cp.reason += (
+                    f", SHIELD: {round(cover * n_near)}/{n_near} nearby rivals own"
+                    f" ({caps} captained him last GW)"
+                )
+            elif li.targets and target == 0:
+                cp.role = "SWORD"
+                cp.reason += (
+                    f", SWORD: 0/{len(li.targets)} managers above own"
+                    f" (needs +{margin:.0%} over the shield)"
+                )
+
+        def rank_key(cp: CaptainPick) -> float:
+            if cp.role == "SWORD":
+                return cp.expected_points / (1 + margin)
+            return cp.expected_points
+
+        return sorted(picks, key=rank_key, reverse=True)
 
     def get_full_recommendations(
         self,
         squad_ids: Optional[List[int]] = None,
         available_chips: Optional[List[str]] = None,
+        free_transfers: int = 1,
+        bank: float = 0.0,
     ) -> FullRecommendation:
         """Generate comprehensive recommendations"""
-        current_gw = self.fpl.get_current_gameweek()
+        planning_gw = self.fpl.get_planning_gameweek()
 
         # Injury alerts
         injury_alerts = self.get_injury_alerts(squad_ids)
 
-        # Transfer recommendations
+        # Transfer recommendations: show at least one more than the free ones,
+        # so you can see whether a -4 hit would be worth it
         if squad_ids:
-            transfers = self.get_transfer_recommendations(squad_ids)
+            transfers = self.get_transfer_recommendations(
+                squad_ids,
+                budget=bank,
+                free_transfers=free_transfers,
+                limit=max(config.TOP_TRANSFERS, free_transfers + 1),
+                min_gain_hit=getattr(config, "AUTO_MIN_SCORE_GAIN_HIT", 1.5),
+            )
         else:
             transfers = self.get_general_transfer_suggestions()
 
@@ -735,7 +840,10 @@ class RecommendationEngine:
         fixture_summary = "\n".join(fixture_lines)
 
         return FullRecommendation(
-            gameweek=current_gw,
+            free_transfers=free_transfers,
+            bank=bank,
+            squad_ids=list(squad_ids or []),
+            gameweek=planning_gw,
             injury_alerts=injury_alerts,
             transfers=transfers,
             captain_picks=captain_picks,
@@ -1114,12 +1222,60 @@ class RecommendationEngine:
             lines.append(f"   Total: +{plan.total_score_gain:.1f} score gain{hit_str}")
         return "\n".join(lines)
 
+    def _format_balance_check(self, rec: FullRecommendation) -> List[str]:
+        """Summarise how the free transfers split between chasing and protecting,
+        and list the players nearby rivals own that you don't (your exposure)."""
+        li = self.league_intel
+        if not li or not (li.targets or li.threats):
+            return []
+        lines = [""]
+        free = [t for t in rec.transfers if not t.is_hit]
+        n_gain = sum(1 for t in free if t.role == "GAIN")
+        n_cover = sum(1 for t in free if t.role == "COVER")
+        above = ", ".join(
+            f"{r.team_name} (+{r.total_points - li.your_points})" for r in li.targets
+        ) or "none"
+        below = ", ".join(
+            f"{r.team_name} (-{li.your_points - r.total_points})" for r in li.threats
+        ) or "none"
+        lines.append(
+            f"   ⚖️  BALANCE: {li.balance:.0%} chase / {1 - li.balance:.0%} protect"
+        )
+        lines.append(f"      Chasing: {above}")
+        lines.append(f"      Holding off: {below}")
+        lines.append(
+            f"      Free moves above: {n_gain} GAIN, {n_cover} COVER, "
+            f"{len(free) - n_gain - n_cover} neutral"
+        )
+        # Exposure: players at least half the nearby rivals own that you won't
+        # own once the free moves are made
+        squad = set(rec.squad_ids) - {t.player_out.player.id for t in free}
+        squad |= {t.player_in.player.id for t in free}
+        exposure = []
+        for pid, share in li.cover_ownership.items():
+            if share >= 0.5 and pid not in squad:
+                p = self.fpl.get_player(pid)
+                if p:
+                    exposure.append((share, p))
+        exposure.sort(key=lambda x: (-x[0], -x[1].form))
+        if exposure:
+            n_near = len(li.targets) + len(li.threats)
+            lines.append(
+                "      Exposure (nearby rivals own, you won't after these moves):"
+            )
+            for share, p in exposure[:6]:
+                lines.append(
+                    f"         {p.web_name} ({p.team}) {round(share * n_near)}/{n_near}"
+                    f" | form {p.form} | £{p.price}m"
+                )
+        return lines
+
     def format_full_recommendations(self, rec: FullRecommendation) -> str:
         """Format full recommendations for display"""
         lines = [
             "",
             "=" * 60,
-            f"  FPL COMEBACK ASSISTANT - GW{rec.gameweek + 1} RECOMMENDATIONS",
+            f"  FPL COMEBACK ASSISTANT - GW{rec.gameweek} RECOMMENDATIONS",
             "=" * 60,
             "",
         ]
@@ -1135,7 +1291,10 @@ class RecommendationEngine:
         lines.append("")
 
         # Transfer Recommendations
-        lines.append("🔄 TRANSFER RECOMMENDATIONS")
+        lines.append(
+            f"🔄 TRANSFER RECOMMENDATIONS  ({rec.free_transfers} free transfer"
+            f"{'s' if rec.free_transfers != 1 else ''}, £{rec.bank:.1f}m in the bank)"
+        )
         lines.append("-" * 40)
         if rec.transfers:
             for i, tr in enumerate(rec.transfers, 1):
@@ -1146,15 +1305,18 @@ class RecommendationEngine:
                     if tr.price_diff > 0
                     else f"£{tr.price_diff:.1f}m"
                 )
+                tag = f" [{tr.role}]" if tr.role else ""
+                cost = " (-4)" if tr.is_hit else " (free)"
                 lines.append(
                     f"   {i}. OUT: {out_p.web_name} ({out_p.team}) → "
-                    f"IN: {in_p.web_name} ({in_p.team})"
+                    f"IN: {in_p.web_name} ({in_p.team}){tag}{cost}"
                 )
                 lines.append(
                     f"      {price_str} | +{tr.score_gain:.1f} score | {tr.reason}"
                 )
         else:
             lines.append("   No clear transfer targets")
+        lines.extend(self._format_balance_check(rec))
         lines.append("")
 
         # Captain Picks
@@ -1169,8 +1331,9 @@ class RecommendationEngine:
             avail = (
                 "" if cp.player.availability == "fit" else f" ⚠️{cp.player.availability}"
             )
+            tag = f" [{cp.role}]" if cp.role else ""
             lines.append(
-                f"   {i}. {p.web_name} ({p.team}) - {cp.expected_points:.1f} exp pts{avail}"
+                f"   {i}. {p.web_name} ({p.team}) - {cp.expected_points:.1f} exp pts{tag}{avail}"
             )
             lines.append(f"      vs {cp.fixture_info} | {cp.reason}")
         lines.append("")

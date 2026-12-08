@@ -92,7 +92,7 @@ class ChipOptimizer:
         haven't been scheduled yet. Unscheduled fixtures (event=None) indicate
         postponed matches that will likely create future DGWs.
         """
-        current_gw = self.fpl.get_current_gameweek()
+        current_gw = self.fpl.get_planning_gameweek()
 
         # Get confirmed from API
         dgw_teams = self.fixtures.get_double_gameweeks()
@@ -152,6 +152,7 @@ class ChipOptimizer:
         current_gw: int,
         dgw_info: Dict,
         bgw_info: Dict,
+        window_end: int = 38,
     ) -> ChipRecommendation:
         """Generate wildcard recommendation"""
         if not available:
@@ -164,7 +165,7 @@ class ChipOptimizer:
             )
 
         # Find the best time - usually before a DGW swing
-        upcoming_dgws = sorted([gw for gw in dgw_info.keys() if gw > current_gw])
+        upcoming_dgws = sorted([gw for gw in dgw_info.keys() if current_gw <= gw <= window_end])
 
         if upcoming_dgws:
             # Recommend using 1-2 weeks before DGW to prepare
@@ -184,7 +185,7 @@ class ChipOptimizer:
             )
 
         # No DGW insight - recommend based on squad needs and season stage
-        remaining = 38 - current_gw
+        remaining = window_end - current_gw + 1  # GWs left before this chip expires
         unscheduled = self.fpl.get_unscheduled_fixture_count()
 
         if remaining <= 8 and unscheduled > 0:
@@ -206,7 +207,7 @@ class ChipOptimizer:
                 reason="Use soon — season ending",
                 priority=2,
                 details=(
-                    f"Only {remaining} GWs left. Use WC for a major squad overhaul "
+                    f"Only {remaining} GWs left before this chip expires (after GW{window_end}). Use WC for a major squad overhaul "
                     "targeting the best remaining fixtures. Don't let it expire."
                 ),
             )
@@ -228,6 +229,7 @@ class ChipOptimizer:
         current_gw: int,
         dgw_info: Dict,
         bgw_info: Dict,
+        window_end: int = 38,
     ) -> ChipRecommendation:
         """Generate free hit recommendation"""
         if not available:
@@ -240,7 +242,7 @@ class ChipOptimizer:
             )
 
         # Free Hit is best for BGWs
-        upcoming_bgws = sorted([gw for gw in bgw_info.keys() if gw > current_gw])
+        upcoming_bgws = sorted([gw for gw in bgw_info.keys() if current_gw <= gw <= window_end])
 
         if upcoming_bgws:
             target_gw = upcoming_bgws[0]
@@ -258,7 +260,7 @@ class ChipOptimizer:
             )
 
         # No BGW - could use for big DGW
-        upcoming_dgws = sorted([gw for gw in dgw_info.keys() if gw > current_gw])
+        upcoming_dgws = sorted([gw for gw in dgw_info.keys() if current_gw <= gw <= window_end])
         if upcoming_dgws:
             target_gw = upcoming_dgws[-1]  # Later DGW
             return ChipRecommendation(
@@ -269,6 +271,20 @@ class ChipOptimizer:
                 details=(
                     f"Could use Free Hit in DGW{target_gw} to build optimal one-week team. "
                     "But BGW usage is typically better value."
+                ),
+            )
+
+        remaining = window_end - current_gw + 1
+        if remaining <= 8:
+            # No blank or double before it expires: holding it "for a BGW" means losing it
+            return ChipRecommendation(
+                chip=Chip.FREE_HIT,
+                recommended_gw=None,
+                reason=f"No BGW before it expires after GW{window_end} — use it",
+                priority=2,
+                details=(
+                    f"Only {remaining} GWs left before this Free Hit expires. Play it in the "
+                    "week your squad has the toughest fixtures or the worst injury/team news."
                 ),
             )
 
@@ -285,6 +301,7 @@ class ChipOptimizer:
         available: bool,
         current_gw: int,
         dgw_info: Dict,
+        window_end: int = 38,
     ) -> ChipRecommendation:
         """Generate triple captain recommendation"""
         if not available:
@@ -297,7 +314,7 @@ class ChipOptimizer:
             )
 
         # TC is best on premium player in DGW
-        upcoming_dgws = sorted([gw for gw in dgw_info.keys() if gw > current_gw])
+        upcoming_dgws = sorted([gw for gw in dgw_info.keys() if current_gw <= gw <= window_end])
 
         if upcoming_dgws:
             # Find DGW with best premium options
@@ -332,7 +349,7 @@ class ChipOptimizer:
             )
 
         # No DGWs on the horizon — adjust advice based on how many GWs remain
-        remaining = 38 - current_gw
+        remaining = window_end - current_gw + 1  # GWs left before this chip expires
         unscheduled = self.fpl.get_unscheduled_fixture_count()
 
         if remaining <= 8 and unscheduled == 0:
@@ -343,7 +360,7 @@ class ChipOptimizer:
                 reason="No DGW left — use on best captain fixture",
                 priority=2,
                 details=(
-                    f"No DGWs remaining and only {remaining} GWs left. "
+                    f"No DGWs before this chip expires after GW{window_end} ({remaining} GWs left). "
                     "Use TC on a week where your best premium has an easy home fixture. "
                     "Don't let it expire unused."
                 ),
@@ -373,6 +390,7 @@ class ChipOptimizer:
         available: bool,
         current_gw: int,
         dgw_info: Dict,
+        window_end: int = 38,
     ) -> ChipRecommendation:
         """Generate bench boost recommendation"""
         if not available:
@@ -385,7 +403,7 @@ class ChipOptimizer:
             )
 
         # BB is best in DGW with strong bench (often after WC)
-        upcoming_dgws = sorted([gw for gw in dgw_info.keys() if gw > current_gw])
+        upcoming_dgws = sorted([gw for gw in dgw_info.keys() if current_gw <= gw <= window_end])
 
         if upcoming_dgws:
             # Recommend first big DGW
@@ -405,7 +423,7 @@ class ChipOptimizer:
             )
 
         # No DGWs on the horizon — adjust advice based on remaining season
-        remaining = 38 - current_gw
+        remaining = window_end - current_gw + 1  # GWs left before this chip expires
         unscheduled = self.fpl.get_unscheduled_fixture_count()
 
         if remaining <= 8 and unscheduled == 0:
@@ -415,7 +433,7 @@ class ChipOptimizer:
                 reason="No DGW left — use when bench is strong",
                 priority=2,
                 details=(
-                    f"No DGWs remaining and only {remaining} GWs left. "
+                    f"No DGWs before this chip expires after GW{window_end} ({remaining} GWs left). "
                     "Use BB on a week when your bench has good fixtures. "
                     "Pair with WC if your bench needs upgrading first."
                 ),
@@ -449,8 +467,12 @@ class ChipOptimizer:
         available_chips: Optional[List[str]] = None,
     ) -> ChipStrategy:
         """Generate full chip strategy"""
-        current_gw = self.fpl.get_current_gameweek()
-        remaining_gws = 38 - current_gw
+        # Plan from the first gameweek not yet played (not the finished "current" one)
+        current_gw = self.fpl.get_planning_gameweek()
+        remaining_gws = 38 - current_gw + 1
+
+        def window(api_name: str) -> int:
+            return self.fpl.get_chip_window_end(api_name, current_gw)
 
         # Default to all chips available
         if available_chips is None:
@@ -476,16 +498,20 @@ class ChipOptimizer:
         # Generate recommendations
         recommendations = [
             self._recommend_wildcard(
-                "wildcard" in available_set, current_gw, dgw_info, bgw_info
+                "wildcard" in available_set, current_gw, dgw_info, bgw_info,
+                window_end=window("wildcard"),
             ),
             self._recommend_free_hit(
-                "free_hit" in available_set, current_gw, dgw_info, bgw_info
+                "free_hit" in available_set, current_gw, dgw_info, bgw_info,
+                window_end=window("freehit"),
             ),
             self._recommend_triple_captain(
-                "triple_captain" in available_set, current_gw, dgw_info
+                "triple_captain" in available_set, current_gw, dgw_info,
+                window_end=window("3xc"),
             ),
             self._recommend_bench_boost(
-                "bench_boost" in available_set, current_gw, dgw_info
+                "bench_boost" in available_set, current_gw, dgw_info,
+                window_end=window("bboost"),
             ),
         ]
 
