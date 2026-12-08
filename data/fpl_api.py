@@ -22,7 +22,9 @@ def compute_free_transfers(history: Dict[str, Any]) -> int:
       - After your first gameweek you get 1 free transfer.
       - Each later gameweek: free transfers left over carry forward, +1 more, capped at 5.
       - Using more transfers than you had free means hits; you drop to 0 before the +1.
-      - Wildcard / Free Hit weeks don't use up free transfers (they're kept, and still +1).
+      - Wildcard / Free Hit weeks: saved free transfers are kept exactly as they were,
+        with NO +1 for that week (FPL rule: "you'll still have the same number").
+        An earlier version added the +1 and overcounted by one per chip played.
     Not modelled: one-off top-ups FPL sometimes announces (e.g. tournament breaks).
     If that happens, set config.FREE_TRANSFERS_OVERRIDE for that week.
     """
@@ -33,7 +35,9 @@ def compute_free_transfers(history: Dict[str, Any]) -> int:
     }
     free = 0
     for gw in sorted(history.get("current", []), key=lambda h: h["event"]):
-        used = 0 if gw["event"] in chip_weeks else gw.get("event_transfers", 0)
+        if gw["event"] in chip_weeks:
+            continue  # count frozen: nothing used, nothing added
+        used = gw.get("event_transfers", 0)
         free = min(MAX_FREE_TRANSFERS, max(free - used, 0) + 1)
     return free
 
